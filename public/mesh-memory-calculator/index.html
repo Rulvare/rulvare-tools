@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mesh Memory Calculator (vertex stride, index buffer, LODs) | Rulvare</title>
+<meta name="description" content="Free mesh memory calculator for game developers. Estimate vertex buffer and index buffer memory from vertex count, attributes and formats (Float32, Float16, UNorm8), 16/32-bit indices, LODs and CPU copies.">
+<link rel="canonical" href="https://rulvare-tools.salreyoutube.workers.dev/mesh-memory-calculator/">
+<style>
+:root{--bg:#f7f8fa;--card:#fff;--text:#1c2330;--muted:#5b6575;--line:#dde2ea;--accent:#2f6fde;--accent-soft:#e8f0fd}
+@media (prefers-color-scheme:dark){:root{--bg:#12161d;--card:#1a2029;--text:#e6eaf0;--muted:#9aa4b3;--line:#2c3440;--accent:#6b9cf0;--accent-soft:#1f2c42}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:860px;margin:0 auto;padding:16px}
+header a{color:var(--muted);text-decoration:none;font-size:14px}
+h1{font-size:1.6rem;margin:8px 0 4px}
+h2{font-size:1.2rem;margin:28px 0 8px}
+.lead{color:var(--muted);margin:0 0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:12px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+label{display:block;font-size:14px;color:var(--muted);margin-bottom:4px}
+input[type=number],select{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--text);font-size:16px}
+.check{display:flex;gap:8px;align-items:flex-start;font-size:15px;color:var(--text);margin-top:4px}
+.check input{margin-top:5px}
+.presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.presets button{border:1px solid var(--line);background:var(--accent-soft);color:var(--text);border-radius:6px;padding:4px 10px;font-size:14px;cursor:pointer}
+.big{font-size:2rem;font-weight:700;color:var(--accent);margin:0}
+.sub{color:var(--muted);font-size:14px;margin:2px 0 0}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.tbl{width:100%;border-collapse:collapse;font-size:14px}
+.tbl th,.tbl td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+.tbl th:first-child,.tbl td:first-child{text-align:left}
+.tbl select{width:auto;padding:4px;font-size:14px}
+.tbl tr.off td{color:var(--muted)}
+.scroll{overflow-x:auto}
+.err{color:#d33;font-size:14px}
+.warn{color:#b86e00;font-size:14px;margin:4px 0}
+code{background:var(--accent-soft);padding:1px 4px;border-radius:4px;font-size:14px}
+footer{color:var(--muted);font-size:14px;border-top:1px solid var(--line);margin-top:32px;padding-top:12px}
+footer a,.card a{color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><a href="/">&larr; Rulvare Tools</a></header>
+<h1>Mesh Memory Calculator</h1>
+<p class="lead">Estimate how much memory a mesh uses: vertex buffer (from the attributes and formats you choose), index buffer, LODs and an optional CPU-side copy.</p>
+
+<div class="card">
+  <div class="grid">
+    <div><label for="verts">Vertex count (LOD0)</label><input id="verts" type="number" min="1" max="100000000" value="10000"></div>
+    <div><label for="tris">Triangle count (LOD0)</label><input id="tris" type="number" min="0" max="200000000" value="15000"></div>
+    <div><label for="idx">Index format</label>
+      <select id="idx"><option value="2">16-bit (UInt16)</option><option value="4">32-bit (UInt32)</option></select></div>
+    <div><label for="count">Number of unique meshes</label><input id="count" type="number" min="1" max="10000" value="1"></div>
+    <div><label for="lods">LOD levels (incl. LOD0)</label><input id="lods" type="number" min="1" max="8" value="1"></div>
+    <div><label for="ratio">Each LOD keeps (% of previous)</label><input id="ratio" type="number" min="1" max="100" value="50"></div>
+  </div>
+  <div class="presets" aria-label="Attribute presets">
+    <button data-p="full">Full precision</button><button data-p="compact">Compact (half / 8-bit)</button><button data-p="skinned">Skinned</button><button data-p="pos">Position only</button>
+  </div>
+  <label class="check"><input id="pad" type="checkbox" checked> Pad each attribute to a multiple of 4 bytes (required by many GPUs/APIs and engines)</label>
+  <label class="check"><input id="cpu" type="checkbox"> Also keep a CPU-side copy (e.g. "Read/Write" enabled in Unity) &mdash; counts the data twice</label>
+  <p id="err" class="err" role="alert"></p>
+  <div id="warns"></div>
+</div>
+
+<h2>Vertex attributes</h2>
+<div class="card scroll"><table class="tbl" id="attrs"><thead><tr><th>Attribute</th><th>Format</th><th>Components</th><th>Bytes</th></tr></thead><tbody></tbody></table>
+<p class="sub">Set Components to 0 to leave an attribute out. Instances share the same mesh data, so count each unique mesh only once.</p></div>
+
+<div class="card">
+  <div class="stats">
+    <div><p class="sub">Total memory</p><p class="big" id="total">&ndash;</p><p class="sub" id="totalBytes"></p></div>
+    <div><p class="sub">Vertex stride</p><p class="big" id="stride" style="font-size:1.5rem">&ndash;</p><p class="sub" id="strideNote"></p></div>
+    <div><p class="sub">Vertex / index buffer (per mesh)</p><p class="big" id="split" style="font-size:1.5rem">&ndash;</p><p class="sub" id="splitNote"></p></div>
+  </div>
+</div>
+
+<h2>Per LOD (one mesh, GPU copy)</h2>
+<div class="card scroll"><table class="tbl" id="lodtbl"><thead><tr><th>LOD</th><th>Vertices</th><th>Triangles</th><th>Vertex buffer</th><th>Index buffer</th><th>Total</th></tr></thead><tbody></tbody></table></div>
+
+<h2>How it works</h2>
+<p>This tool is for game developers and technical artists planning a memory budget for meshes on mobile, console or PC, or checking whether vertex compression is worth it.</p>
+<p><strong>Vertex stride</strong> is the size of one vertex: the sum of all attributes, where each attribute is <code>components &times; bytesPerComponent</code> (Float32 = 4, Float16 / UNorm16 / SNorm16 / UInt16 = 2, UNorm8 / SNorm8 / UInt8 = 1). With padding on, each attribute is rounded up to a multiple of 4 bytes (for example Float16&times;3 = 6 &rarr; 8 bytes).</p>
+<p><strong>Vertex buffer</strong> = <code>vertices &times; stride</code>. <strong>Index buffer</strong> = <code>triangles &times; 3 &times; indexSize</code> (2 bytes for 16-bit, 4 bytes for 32-bit), assuming a triangle list.</p>
+<p><strong>LODs</strong>: LOD <em>i</em> has <code>round(vertices &times; r<sup>i</sup>)</code> vertices and <code>round(triangles &times; r<sup>i</sup>)</code> triangles, where <em>r</em> is the percentage you keep per level. <strong>Total</strong> = sum over LODs &times; number of unique meshes &times; 2 if a CPU copy is kept.</p>
+
+<h2>Notes and limits</h2>
+<ul>
+<li>This is an estimate of raw vertex and index data. Engines and drivers may add alignment, extra streams, bounding data, collision meshes or skinning buffers; a profiler can report somewhat different numbers.</li>
+<li>Vertices are counted after splits: a hard edge or UV seam duplicates vertices, so the GPU vertex count is usually higher than the vertex count shown in a modeling app. Use the count your engine reports.</li>
+<li>16-bit indices can address at most 65,536 vertices (index values 0&ndash;65,535); some engines cap at 65,535. Above that, use 32-bit indices or split the mesh.</li>
+<li>Blend shapes (morph targets), GPU skinning output buffers and lightmap UV generation are not included.</li>
+<li>Disk or download size (after file compression) is different from memory size. Once loaded, the mesh uses the size of its vertex formats.</li>
+<li>1 MiB = 1,048,576 bytes. Sizes are shown in KiB/MiB/GiB (binary units), which is what most engine profilers use.</li>
+</ul>
+
+<footer>
+<p>Made by Rulvare. Built with the help of AI (Claude); the formulas were checked against an independent Python implementation. Not affiliated with Unity Technologies, Epic Games or any engine vendor.</p>
+<p>Follow updates on X: <a href="https://x.com/Rulvare000" rel="noopener">@Rulvare000</a> &middot; <a href="/">More tools</a></p>
+</footer>
+</div>
+
+<script>
+/* CALC-START */
+var FORMATS = [
+  { id: "f32", name: "Float32", bytes: 4 }, { id: "f16", name: "Float16", bytes: 2 },
+  { id: "un16", name: "UNorm16", bytes: 2 }, { id: "sn16", name: "SNorm16", bytes: 2 },
+  { id: "un8", name: "UNorm8", bytes: 1 }, { id: "sn8", name: "SNorm8", bytes: 1 },
+  { id: "u32", name: "UInt32", bytes: 4 }, { id: "u16", name: "UInt16", bytes: 2 }, { id: "u8", name: "UInt8", bytes: 1 }
+];
+function fmtBytes(id) { for (var i = 0; i < FORMATS.length; i++) if (FORMATS[i].id === id) return FORMATS[i].bytes; return 0; }
+function attrBytes(fmt, comps, pad) {
+  var b = fmtBytes(fmt) * comps;
+  if (pad && b % 4 !== 0) b += 4 - (b % 4);
+  return b;
+}
+function vertexStride(attrs, pad) {
+  var s = 0;
+  for (var i = 0; i < attrs.length; i++) s += attrBytes(attrs[i].fmt, attrs[i].comps, pad);
+  return s;
+}
+function roundHalfUp(x) { return Math.floor(x + 0.5); }
+function lodTable(verts, tris, lods, ratioPct, stride, idxSize) {
+  var r = ratioPct / 100, rows = [];
+  for (var i = 0; i < lods; i++) {
+    var f = Math.pow(r, i);
+    var v = i === 0 ? verts : roundHalfUp(verts * f);
+    var t = i === 0 ? tris : roundHalfUp(tris * f);
+    rows.push({ lod: i, verts: v, tris: t, vb: v * stride, ib: t * 3 * idxSize });
+  }
+  return rows;
+}
+function totalBytes(rows, count, cpu) {
+  var s = 0;
+  for (var i = 0; i < rows.length; i++) s += rows[i].vb + rows[i].ib;
+  return s * count * (cpu ? 2 : 1);
+}
+/* CALC-END */
+
+var ATTRS = [
+  { id: "pos", name: "Position" }, { id: "nrm", name: "Normal" }, { id: "tan", name: "Tangent" },
+  { id: "col", name: "Color" }, { id: "uv0", name: "UV0" }, { id: "uv1", name: "UV1 (lightmap)" },
+  { id: "uv2", name: "UV2" }, { id: "uv3", name: "UV3" },
+  { id: "bw", name: "Bone weights" }, { id: "bi", name: "Bone indices" }
+];
+var PRESETS = {
+  full:    { pos: ["f32", 3], nrm: ["f32", 3], tan: ["f32", 4], col: ["un8", 4], uv0: ["f32", 2], uv1: ["f32", 0], uv2: ["f32", 0], uv3: ["f32", 0], bw: ["f32", 0], bi: ["u8", 0] },
+  compact: { pos: ["f32", 3], nrm: ["sn8", 4], tan: ["sn8", 4], col: ["un8", 4], uv0: ["f16", 2], uv1: ["f16", 0], uv2: ["f16", 0], uv3: ["f16", 0], bw: ["un8", 0], bi: ["u8", 0] },
+  skinned: { pos: ["f32", 3], nrm: ["f32", 3], tan: ["f32", 4], col: ["un8", 0], uv0: ["f32", 2], uv1: ["f32", 0], uv2: ["f32", 0], uv3: ["f32", 0], bw: ["f32", 4], bi: ["u8", 4] },
+  pos:     { pos: ["f32", 3], nrm: ["f32", 0], tan: ["f32", 0], col: ["un8", 0], uv0: ["f32", 0], uv1: ["f32", 0], uv2: ["f32", 0], uv3: ["f32", 0], bw: ["f32", 0], bi: ["u8", 0] }
+};
+
+function fmtSize(b) {
+  if (b < 1024) return b + " B";
+  var u = ["KiB", "MiB", "GiB", "TiB"], v = b, i = -1;
+  do { v /= 1024; i++; } while (v >= 1024 && i < u.length - 1);
+  return v.toFixed(v >= 100 ? 1 : 2) + " " + u[i];
+}
+function $(id) { return document.getElementById(id); }
+
+var tbody = document.querySelector("#attrs tbody"), html = "";
+ATTRS.forEach(function (a) {
+  var opts = FORMATS.map(function (f) { return '<option value="' + f.id + '">' + f.name + '</option>'; }).join("");
+  var comps = [0, 1, 2, 3, 4].map(function (n) { return '<option value="' + n + '">' + n + '</option>'; }).join("");
+  html += '<tr id="row_' + a.id + '"><td>' + a.name + '</td><td><select id="f_' + a.id + '" aria-label="' + a.name + ' format">' + opts +
+    '</select></td><td><select id="c_' + a.id + '" aria-label="' + a.name + ' components">' + comps + '</select></td><td id="b_' + a.id + '"></td></tr>';
+});
+tbody.innerHTML = html;
+
+function applyPreset(p) {
+  ATTRS.forEach(function (a) { $("f_" + a.id).value = PRESETS[p][a.id][0]; $("c_" + a.id).value = String(PRESETS[p][a.id][1]); });
+  update();
+}
+function readInt(id, min, max) {
+  var v = Number($(id).value);
+  if ($(id).value === "" || !Number.isInteger(v) || v < min || v > max) return null;
+  return v;
+}
+function update() {
+  var verts = readInt("verts", 1, 100000000), tris = readInt("tris", 0, 200000000), count = readInt("count", 1, 10000);
+  var lods = readInt("lods", 1, 8), ratio = readInt("ratio", 1, 100);
+  if (verts === null || tris === null || count === null || lods === null || ratio === null) {
+    $("err").textContent = "Please enter whole numbers: vertices 1-100,000,000, triangles 0-200,000,000, meshes 1-10,000, LODs 1-8, keep 1-100%.";
+    return;
+  }
+  $("err").textContent = "";
+  var pad = $("pad").checked, cpu = $("cpu").checked, idxSize = Number($("idx").value);
+  var attrs = [], warns = [];
+  ATTRS.forEach(function (a) {
+    var fmt = $("f_" + a.id).value, c = Number($("c_" + a.id).value);
+    var raw = fmtBytes(fmt) * c, b = attrBytes(fmt, c, pad);
+    $("row_" + a.id).className = c === 0 ? "off" : "";
+    $("b_" + a.id).textContent = c === 0 ? "–" : (b !== raw ? raw + " → " + b : String(b));
+    if (c > 0) attrs.push({ fmt: fmt, comps: c });
+    if (c > 0 && !pad && raw % 4 !== 0) warns.push(a.name + " is " + raw + " bytes, not a multiple of 4. Many GPUs and engines will pad or reject it.");
+  });
+  var stride = vertexStride(attrs, pad);
+  if (idxSize === 2 && verts > 65536) warns.push("16-bit indices can address at most 65,536 vertices. Use 32-bit indices or split the mesh.");
+  if (stride === 0) warns.push("No attributes selected: the vertex buffer is 0 bytes.");
+  $("warns").innerHTML = warns.map(function (w) { return '<p class="warn">⚠ ' + w + '</p>'; }).join("");
+
+  var rows = lodTable(verts, tris, lods, ratio, stride, idxSize);
+  var total = totalBytes(rows, count, cpu);
+  $("total").textContent = fmtSize(total);
+  $("totalBytes").textContent = total.toLocaleString("en-US") + " bytes" + (cpu ? " (incl. CPU copy)" : "");
+  $("stride").textContent = stride + " B / vertex";
+  var fullAttrs = attrs.map(function (a) { return { fmt: "f32", comps: a.comps }; });
+  var fullStride = vertexStride(fullAttrs, pad);
+  $("strideNote").textContent = fullStride > 0 ? (stride / fullStride * 100).toFixed(1) + "% of the same attributes in Float32 (" + fullStride + " B)" : "";
+  $("split").textContent = fmtSize(rows[0].vb) + " / " + fmtSize(rows[0].ib);
+  $("splitNote").textContent = "LOD0 only, GPU copy";
+  var lr = "";
+  rows.forEach(function (r) {
+    lr += '<tr><td>' + r.lod + '</td><td>' + r.verts.toLocaleString("en-US") + '</td><td>' + r.tris.toLocaleString("en-US") + '</td><td>' +
+      fmtSize(r.vb) + '</td><td>' + fmtSize(r.ib) + '</td><td>' + fmtSize(r.vb + r.ib) + '</td></tr>';
+  });
+  document.querySelector("#lodtbl tbody").innerHTML = lr;
+}
+["verts", "tris", "idx", "count", "lods", "ratio", "pad", "cpu"].forEach(function (id) {
+  $(id).addEventListener("input", update); $(id).addEventListener("change", update);
+});
+ATTRS.forEach(function (a) { ["f_", "c_"].forEach(function (p) { $(p + a.id).addEventListener("change", update); }); });
+document.querySelectorAll(".presets button").forEach(function (b) { b.addEventListener("click", function () { applyPreset(b.dataset.p); }); });
+applyPreset("full");
+</script>
+</body>
+</html>
