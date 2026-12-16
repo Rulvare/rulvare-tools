@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game Audio Memory Calculator (Decompress on Load vs Compressed vs Streaming) | Rulvare</title>
+<meta name="description" content="Free game audio memory calculator. Estimate RAM for sound effects, ambience and music by length, channels, sample rate, format (PCM, ADPCM, Vorbis/MP3 bitrate) and load type: decompress on load, compressed in memory or streaming.">
+<link rel="canonical" href="https://rulvare-tools.salreyoutube.workers.dev/audio-memory-calculator/">
+<style>
+:root{--bg:#f7f8fa;--card:#fff;--text:#1c2330;--muted:#5b6575;--line:#dde2ea;--accent:#2f6fde;--accent-soft:#e8f0fd}
+@media (prefers-color-scheme:dark){:root{--bg:#12161d;--card:#1a2029;--text:#e6eaf0;--muted:#9aa4b3;--line:#2c3440;--accent:#6b9cf0;--accent-soft:#1f2c42}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:860px;margin:0 auto;padding:16px}
+header a{color:var(--muted);text-decoration:none;font-size:14px}
+h1{font-size:1.6rem;margin:8px 0 4px}
+h2{font-size:1.2rem;margin:28px 0 8px}
+.lead{color:var(--muted);margin:0 0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:12px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+label{display:block;font-size:14px;color:var(--muted);margin-bottom:4px}
+input[type=number],input[type=text],select{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--text);font-size:16px}
+.grp{border:1px solid var(--line);border-radius:8px;padding:12px;margin:10px 0}
+.grp .head{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+.grp .head input{flex:1;font-weight:600}
+.btn{border:1px solid var(--line);background:var(--accent-soft);color:var(--text);border-radius:6px;padding:6px 12px;font-size:14px;cursor:pointer}
+.big{font-size:2rem;font-weight:700;color:var(--accent);margin:0}
+.sub{color:var(--muted);font-size:14px;margin:2px 0 0}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.tbl{width:100%;border-collapse:collapse;font-size:14px}
+.tbl th,.tbl td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+.tbl th:first-child,.tbl td:first-child{text-align:left}
+.tbl td.sel{font-weight:700;color:var(--accent)}
+.scroll{overflow-x:auto}
+.err{color:#d33;font-size:14px;margin:4px 0}
+.warn{color:#b86e00;font-size:14px;margin:4px 0}
+code{background:var(--accent-soft);padding:1px 4px;border-radius:4px;font-size:14px}
+footer{color:var(--muted);font-size:14px;border-top:1px solid var(--line);margin-top:32px;padding-top:12px}
+footer a,.card a{color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><a href="/">&larr; Rulvare Tools</a></header>
+<h1>Game Audio Memory Calculator</h1>
+<p class="lead">Estimate how much RAM your sound effects, ambience and music use, and compare the three common load types: decompress on load, compressed in memory and streaming.</p>
+
+<div class="card">
+  <div class="grid">
+    <div><label for="depth">Decoded sample format</label>
+      <select id="depth"><option value="2">16-bit integer PCM</option><option value="4">32-bit float PCM</option></select></div>
+    <div><label for="stream">Streaming overhead per clip (KiB)</label><input id="stream" type="number" min="0" max="100000" step="1" value="200"></div>
+  </div>
+  <p class="sub">Unity's manual gives about 200 KB of overhead per streaming clip. Other engines and middleware use different buffer sizes; enter yours if you know it.</p>
+</div>
+
+<h2>Clip groups</h2>
+<div class="card">
+  <div id="groups"></div>
+  <button class="btn" id="add" type="button">+ Add a group</button>
+  <div id="msgs"></div>
+</div>
+
+<div class="card">
+  <div class="stats">
+    <div><p class="sub">Total memory (selected load types)</p><p class="big" id="total">&ndash;</p><p class="sub" id="totalBytes"></p></div>
+    <div><p class="sub">If everything were decompressed on load</p><p class="big" id="allDec" style="font-size:1.5rem">&ndash;</p><p class="sub" id="allDecNote"></p></div>
+    <div><p class="sub">Compressed size (roughly the build / disk size)</p><p class="big" id="disk" style="font-size:1.5rem">&ndash;</p><p class="sub">Before any extra package compression</p></div>
+  </div>
+</div>
+
+<h2>Per group: memory by load type</h2>
+<div class="card scroll"><table class="tbl" id="cmp"><thead><tr><th>Group</th><th>Clips</th><th>Decompress on load</th><th>Compressed in memory</th><th>Streaming</th></tr></thead><tbody></tbody></table>
+<p class="sub">The bold value is the load type you selected. All values are for the whole group (clip size &times; number of clips).</p></div>
+
+<h2>How it works</h2>
+<p>This tool is for game developers and sound designers planning an audio memory budget, especially on mobile, or deciding which load type to use for each kind of sound.</p>
+<p><strong>Samples</strong> = <code>round(length in seconds &times; sample rate)</code>. <strong>Decoded (PCM) size</strong> = <code>samples &times; channels &times; bytes per sample</code> (2 for 16-bit, 4 for 32-bit float). A 1-minute stereo clip at 44,100 Hz is 10,584,000 bytes (about 10.1 MiB) as 16-bit PCM.</p>
+<p><strong>Compressed size</strong> depends on the format:</p>
+<ul>
+<li><strong>PCM</strong>: not compressed, same as the 16-bit PCM size.</li>
+<li><strong>ADPCM</strong>: <code>ceil(16-bit PCM size &divide; 3.5)</code>. Unity's manual states ADPCM is 3.5 times smaller than PCM.</li>
+<li><strong>Lossy (Vorbis, MP3, Opus, AAC)</strong>: <code>ceil(length &times; bitrate in kbps &times; 1000 &divide; 8)</code> bytes. Enter the average bitrate your encoder produces. In Unity, the AudioClip import inspector shows the imported size, so you can work back to the bitrate.</li>
+</ul>
+<p><strong>Memory by load type</strong> (per clip):</p>
+<ul>
+<li><strong>Decompress on load</strong>: the decoded PCM size. Fast to play, but uses the most memory. Unity's manual says this is about ten times the compressed size for Vorbis.</li>
+<li><strong>Compressed in memory</strong>: the compressed size. Saves memory but costs CPU to decode while playing.</li>
+<li><strong>Streaming</strong>: a fixed buffer per clip (the overhead above), whatever the length. Best for long music and ambience; costs disk reads and CPU.</li>
+</ul>
+<p><strong>Total</strong> = sum over groups of <code>memory per clip &times; number of clips</code>, using the load type you selected for each group.</p>
+
+<h2>Notes and limits</h2>
+<ul>
+<li>This is an estimate of the audio data. Engines also use memory for voices, mixer buffers, effects and metadata, and a profiler can report somewhat different numbers (some versions of tools count a clip twice while it is loading).</li>
+<li>Count only clips that are loaded at the same time. Clips that are not loaded (for example in an unloaded scene or asset bundle) use no audio memory.</li>
+<li>Streaming overhead applies per streaming clip that is loaded or playing. If 3 music tracks are loaded but only 1 plays, count what your engine actually keeps.</li>
+<li>Platform-specific formats (for example hardware codecs on consoles) and engine-specific overrides are not modeled. Lowering the sample rate (for example to 22,050 Hz for many sound effects) reduces both PCM and ADPCM sizes; for lossy formats the bitrate is what matters.</li>
+<li>For Unity: the load type and compression format are set per platform in the AudioClip import settings. Unity is a trademark of Unity Technologies; this site is not affiliated with it.</li>
+<li>1 MiB = 1,048,576 bytes. Sizes are shown in KiB/MiB/GiB (binary units), which is what most engine profilers use.</li>
+</ul>
+
+<footer>
+<p>Made by Rulvare. Built with the help of AI (Claude); the formulas were checked against an independent Python implementation. Not affiliated with Unity Technologies, Epic Games, Audiokinetic, FMOD or any engine or middleware vendor.</p>
+<p>Follow updates on X: <a href="https://x.com/Rulvare000" rel="noopener">@Rulvare000</a> &middot; <a href="/">More tools</a></p>
+</footer>
+</div>
+
+<script>
+/* CALC-START */
+function roundHalfUp(x) { return Math.floor(x + 0.5); }
+function sampleCount(seconds, rate) { return roundHalfUp(seconds * rate); }
+function pcmBytes(seconds, rate, ch, bytesPerSample) { return sampleCount(seconds, rate) * ch * bytesPerSample; }
+function compressedBytes(fmt, seconds, rate, ch, kbps) {
+  var pcm16 = pcmBytes(seconds, rate, ch, 2);
+  if (fmt === "pcm") return pcm16;
+  if (fmt === "adpcm") return Math.ceil(pcm16 * 2 / 7);
+  var bits = roundHalfUp(seconds * kbps * 1000);
+  return Math.ceil(bits / 8);
+}
+function clipMemory(load, fmt, seconds, rate, ch, kbps, depth, streamKiB) {
+  if (load === "stream") return streamKiB * 1024;
+  if (load === "compressed") return compressedBytes(fmt, seconds, rate, ch, kbps);
+  return pcmBytes(seconds, rate, ch, depth);
+}
+/* CALC-END */
+
+var DEFAULTS = [
+  { name: "Music", count: 1, sec: 180, ch: 2, rate: 44100, fmt: "lossy", kbps: 128, load: "stream" },
+  { name: "Ambience loops", count: 5, sec: 30, ch: 2, rate: 44100, fmt: "lossy", kbps: 96, load: "compressed" },
+  { name: "Sound effects", count: 200, sec: 1.5, ch: 1, rate: 22050, fmt: "adpcm", kbps: 96, load: "decompress" }
+];
+var RATES = [8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 96000];
+var nextId = 0;
+function $(id) { return document.getElementById(id); }
+function fmtSize(b) {
+  if (b < 1024) return b + " B";
+  var u = ["KiB", "MiB", "GiB", "TiB"], v = b, i = -1;
+  do { v /= 1024; i++; } while (v >= 1024 && i < u.length - 1);
+  return v.toFixed(v >= 100 ? 1 : 2) + " " + u[i];
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+function addGroup(g) {
+  var id = nextId++, d = document.createElement("div");
+  d.className = "grp"; d.id = "g" + id;
+  var rateOpts = RATES.map(function (r) { return '<option value="' + r + '"' + (r === g.rate ? " selected" : "") + '>' + r.toLocaleString("en-US") + ' Hz</option>'; }).join("");
+  function opt(v, t, cur) { return '<option value="' + v + '"' + (v === cur ? " selected" : "") + '>' + t + '</option>'; }
+  d.innerHTML =
+    '<div class="head"><input type="text" aria-label="Group name" data-k="name" value="' + esc(g.name) + '"><button class="btn" type="button" data-rm="1" aria-label="Remove group">Remove</button></div>' +
+    '<div class="grid">' +
+    '<div><label>Number of clips</label><input type="number" data-k="count" min="1" max="100000" step="1" value="' + g.count + '"></div>' +
+    '<div><label>Length per clip (seconds)</label><input type="number" data-k="sec" min="0.001" max="36000" step="0.1" value="' + g.sec + '"></div>' +
+    '<div><label>Channels</label><select data-k="ch">' + opt("1", "Mono", String(g.ch)) + opt("2", "Stereo", String(g.ch)) + opt("6", "5.1 (6 ch)", String(g.ch)) + '</select></div>' +
+    '<div><label>Sample rate</label><select data-k="rate">' + rateOpts + '</select></div>' +
+    '<div><label>Compression format</label><select data-k="fmt">' + opt("pcm", "PCM (uncompressed)", g.fmt) + opt("adpcm", "ADPCM", g.fmt) + opt("lossy", "Vorbis / MP3 / Opus / AAC", g.fmt) + '</select></div>' +
+    '<div data-kb><label>Average bitrate (kbps)</label><input type="number" data-k="kbps" min="1" max="1536" step="1" value="' + g.kbps + '"></div>' +
+    '<div><label>Load type</label><select data-k="load">' + opt("decompress", "Decompress on load", g.load) + opt("compressed", "Compressed in memory", g.load) + opt("stream", "Streaming", g.load) + '</select></div>' +
+    '</div>';
+  $("groups").appendChild(d);
+  d.querySelector("[data-rm]").addEventListener("click", function () { if (document.querySelectorAll(".grp").length > 1) { d.remove(); update(); } });
+  d.querySelectorAll("input,select").forEach(function (el) { el.addEventListener("input", update); el.addEventListener("change", update); });
+}
+function val(d, k) { return d.querySelector('[data-k="' + k + '"]').value; }
+function update() {
+  var depth = Number($("depth").value), sv = $("stream").value, streamKiB = Number(sv);
+  var errs = [], warns = [], rows = "", total = 0, allDec = 0, disk = 0;
+  if (sv === "" || !Number.isInteger(streamKiB) || streamKiB < 0 || streamKiB > 100000) { errs.push("Streaming overhead must be a whole number from 0 to 100,000 KiB."); streamKiB = null; }
+  document.querySelectorAll(".grp").forEach(function (d) {
+    var name = val(d, "name") || "(unnamed)", count = Number(val(d, "count")), sec = Number(val(d, "sec")), kbps = Number(val(d, "kbps"));
+    var ch = Number(val(d, "ch")), rate = Number(val(d, "rate")), fmt = val(d, "fmt"), load = val(d, "load");
+    d.querySelector("[data-kb]").style.display = fmt === "lossy" ? "" : "none";
+    if (val(d, "count") === "" || !Number.isInteger(count) || count < 1 || count > 100000) { errs.push(esc(name) + ": number of clips must be a whole number from 1 to 100,000."); return; }
+    if (val(d, "sec") === "" || !(sec >= 0.001 && sec <= 36000)) { errs.push(esc(name) + ": length must be from 0.001 to 36,000 seconds."); return; }
+    if (fmt === "lossy" && (val(d, "kbps") === "" || !Number.isInteger(kbps) || kbps < 1 || kbps > 1536)) { errs.push(esc(name) + ": bitrate must be a whole number from 1 to 1,536 kbps."); return; }
+    if (streamKiB === null) return;
+    var mDec = clipMemory("decompress", fmt, sec, rate, ch, kbps, depth, streamKiB) * count;
+    var mCmp = clipMemory("compressed", fmt, sec, rate, ch, kbps, depth, streamKiB) * count;
+    var mStr = clipMemory("stream", fmt, sec, rate, ch, kbps, depth, streamKiB) * count;
+    var sel = load === "decompress" ? mDec : load === "compressed" ? mCmp : mStr;
+    total += sel; allDec += mDec; disk += mCmp;
+    if (load === "decompress" && fmt === "lossy" && sec > 10) warns.push(esc(name) + ": long lossy clips decompressed on load use a lot of memory. Consider Compressed in memory or Streaming.");
+    if (load === "stream" && mStr > mCmp) warns.push(esc(name) + ": streaming uses more memory than keeping these clips compressed in memory (they are short). Streaming suits long clips.");
+    if (load === "compressed" && fmt === "pcm") warns.push(esc(name) + ": PCM is not compressed, so Compressed in memory is the same size as the PCM data.");
+    function cell(v, l) { return '<td' + (l === load ? ' class="sel"' : '') + '>' + fmtSize(v) + '</td>'; }
+    rows += '<tr><td>' + esc(name) + '</td><td>' + count.toLocaleString("en-US") + '</td>' + cell(mDec, "decompress") + cell(mCmp, "compressed") + cell(mStr, "stream") + '</tr>';
+  });
+  $("msgs").innerHTML = errs.map(function (e) { return '<p class="err" role="alert">' + e + '</p>'; }).join("") + warns.map(function (w) { return '<p class="warn">⚠ ' + w + '</p>'; }).join("");
+  document.querySelector("#cmp tbody").innerHTML = rows;
+  if (errs.length) { $("total").textContent = "–"; $("totalBytes").textContent = ""; $("allDec").textContent = "–"; $("allDecNote").textContent = ""; $("disk").textContent = "–"; return; }
+  $("total").textContent = fmtSize(total);
+  $("totalBytes").textContent = total.toLocaleString("en-US") + " bytes";
+  $("allDec").textContent = fmtSize(allDec);
+  $("allDecNote").textContent = total > 0 ? (allDec / total).toFixed(2) + "× your current total" : "";
+  $("disk").textContent = fmtSize(disk);
+}
+$("depth").addEventListener("change", update);
+$("stream").addEventListener("input", update);
+$("add").addEventListener("click", function () { addGroup({ name: "New group", count: 10, sec: 2, ch: 1, rate: 44100, fmt: "adpcm", kbps: 96, load: "decompress" }); update(); });
+DEFAULTS.forEach(addGroup);
+update();
+</script>
+</body>
+</html>
